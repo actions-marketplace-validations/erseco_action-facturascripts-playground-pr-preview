@@ -65,12 +65,16 @@ A GitHub Action that automatically posts or updates a sticky pull request commen
 |---|---|---|---|
 | `github-token` | ✅ | — | GitHub token with `pull-requests: write` permission |
 | `zip-url` | ✅ | — | URL of the plugin/extension ZIP file to load in the playground |
+| `mode` | ❌ | `comment` | How to publish the preview: `comment` (sticky PR comment) or `append-to-description` (managed block inside the PR body) |
 | `title` | ❌ | `PR Preview` | Blueprint meta title |
 | `description` | ❌ | `Preview this PR in FacturaScripts Playground` | Blueprint meta description |
 | `author` | ❌ | `erseco` | Blueprint meta author |
 | `playground-url` | ❌ | `https://erseco.github.io/facturascripts-playground/` | Base URL of the FacturaScripts Playground |
 | `image-url` | ❌ | *(playground logo)* | URL of the image to display in the PR comment |
-| `comment-marker` | ❌ | `facturascripts-playground-preview` | Hidden HTML marker used to identify and deduplicate the sticky PR comment |
+| `comment-marker` | ❌ | `facturascripts-playground-preview` | Hidden HTML marker used to identify and deduplicate the sticky PR comment, and as the base for the `:start`/`:end` markers in description mode |
+| `extra-text` | ❌ | — | Optional text/HTML appended after the preview (useful for testing instructions) |
+| `restore-button-if-removed` | ❌ | `true` | In `append-to-description` mode, restore the preview block if the PR author removed it |
+| `pr-number` | ❌ | *(from event)* | Pull request number override. Required when triggered from a `workflow_run`; otherwise read from the `pull_request` event payload |
 | `extra-plugins` | ❌ | — | JSON array of additional plugins appended after `zip-url` before the final override |
 | `seed-json` | ❌ | — | JSON object with optional blueprint `seed` data |
 | `landing-page` | ❌ | — | Blueprint `landingPage` value |
@@ -87,6 +91,9 @@ A GitHub Action that automatically posts or updates a sticky pull request commen
 | Output | Description |
 |---|---|
 | `preview-url` | The full playground preview URL |
+| `mode` | Effective publishing mode used (`comment` or `append-to-description`) |
+| `comment-id` | ID of the managed preview comment in `comment` mode (empty otherwise) |
+| `rendered-description` | Managed description block rendered in `append-to-description` mode (empty otherwise) |
 
 ## Required Workflow Permissions
 
@@ -182,14 +189,28 @@ jobs:
 
    The action deduplicates `plugins` where possible, safely parses JSON inputs, and applies `blueprint-json` last as the final override layer.
 
-2. **Base64url encoding** — The blueprint JSON is encoded as [base64url](https://datatracker.ietf.org/doc/html/rfc4648#section-5) (RFC 4648 §5), which replaces `+` with `-`, `/` with `_`, and strips trailing `=`.
+2. **Compact JSON + gzip + base64url** — The blueprint is minified, gzip-compressed when that shrinks the payload (same format as the Playground shell: gzip magic `1f 8b`), then encoded as [base64url](https://datatracker.ietf.org/doc/html/rfc4648#section-5) (RFC 4648 §5: `+`→`-`, `/`→`_`, strip `=`).
 
-3. **Preview URL** — The encoded blueprint is appended as the `blueprint-data` query parameter:
+3. **Preview URL** — The encoded blueprint is appended as the `blueprint` query parameter (Playground also accepts the legacy `blueprint-data` alias):
    ```
-   https://erseco.github.io/facturascripts-playground/?blueprint-data=ENCODED_BLUEPRINT
+   https://erseco.github.io/facturascripts-playground/?blueprint=ENCODED_BLUEPRINT
    ```
 
 4. **Sticky comment** — The action searches existing PR comments for a hidden HTML marker (`<!-- facturascripts-playground-preview -->`). If found, it updates that comment; otherwise it creates a new one. This prevents duplicate comments on repeated workflow runs (`synchronize`, `edited`, etc.).
+
+## Large Blueprints / HTTP 414
+
+The action inlines the blueprint as minified + gzip + base64url in `?blueprint=` (see [How It Works](#how-it-works)). That keeps typical plugin demos under common 8 KB request-line limits. There is still no remote-URL escape hatch: if the URL remains huge after compression, the preview may return **HTTP 414 (URI Too Long)** and the Playground page never loads.
+
+The action logs a warning when the built preview URL exceeds ~8000 characters (`MAX_SAFE_PREVIEW_URL` in `lib.js`). This warning is advisory only — it does not fail the action or block the PR comment/description update.
+
+If that happens after compression, trim whichever input is inflating the blueprint:
+
+- **`extra-plugins`** — keep the list of additional plugin URLs/slugs short.
+- **`seed-json`** — avoid embedding large seed datasets.
+- **`blueprint-json`** — merged last into the generated blueprint and can be arbitrarily large, so it's usually the biggest contributor to an oversized URL; check it first.
+
+If trimming is not enough, split the preview into a smaller blueprint that only demonstrates the specific PR change.
 
 ## Development
 
